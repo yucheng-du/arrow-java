@@ -16,7 +16,10 @@
  */
 package org.apache.arrow.adapter.avro;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -26,8 +29,11 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.apache.arrow.adapter.avro.consumers.AvroBytesConsumer;
 import org.apache.arrow.adapter.avro.consumers.AvroStringConsumer;
+import org.apache.arrow.adapter.avro.consumers.Consumer;
 import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.VarBinaryVector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.complex.ListVector;
@@ -42,6 +48,8 @@ import org.apache.avro.io.DecoderFactory;
 import org.apache.avro.io.EncoderFactory;
 import org.apache.avro.io.ResolvingDecoder;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class AvroToArrowTest extends AvroTestBase {
 
@@ -89,6 +97,49 @@ public class AvroToArrowTest extends AvroTestBase {
       }
       vector.setValueCount(data.size());
       checkPrimitiveResult(data, vector);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testVariableWidthWritePosition(boolean strings) throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    BinaryEncoder encoder = EncoderFactory.get().directBinaryEncoder(out, null);
+    List<String> values = List.of("first", "third", "replacement", "fourth");
+    for (String value : values) {
+      if (strings) {
+        encoder.writeString(value);
+      } else {
+        encoder.writeBytes(value.getBytes(StandardCharsets.UTF_8));
+      }
+    }
+    encoder.flush();
+
+    try (Consumer<?> consumer =
+        strings
+            ? new AvroStringConsumer(new VarCharVector("strings", config.getAllocator()))
+            : new AvroBytesConsumer(new VarBinaryVector("bytes", config.getAllocator()))) {
+      FieldVector vector = consumer.getVector();
+      vector.allocateNew();
+      BinaryDecoder decoder = DecoderFactory.get().binaryDecoder(out.toByteArray(), null);
+      consumer.consume(decoder);
+      consumer.setPosition(2);
+      consumer.consume(decoder);
+      assertThrows(IllegalArgumentException.class, () -> consumer.setPosition(1));
+      consumer.setPosition(2);
+      consumer.consume(decoder);
+      consumer.consume(decoder);
+
+      vector.setValueCount(4);
+      assertNull(vector.getObject(1));
+      for (int row : List.of(0, 2, 3)) {
+        Object value = vector.getObject(row);
+        if (strings) {
+          assertEquals(values.get(row), value.toString());
+        } else {
+          assertArrayEquals(values.get(row).getBytes(StandardCharsets.UTF_8), (byte[]) value);
+        }
+      }
     }
   }
 

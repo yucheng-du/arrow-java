@@ -16,6 +16,7 @@
  */
 package org.apache.arrow.adapter.avro.consumers;
 
+import org.apache.arrow.vector.BaseVariableWidthVector;
 import org.apache.arrow.vector.FieldVector;
 
 /**
@@ -44,6 +45,11 @@ public abstract class BaseAvroConsumer<T extends FieldVector> implements Consume
 
   @Override
   public void setPosition(int index) {
+    if (vector instanceof BaseVariableWidthVector variableWidth
+        && index < variableWidth.getLastSet()) {
+      throw new IllegalArgumentException(
+          "Cannot write before the last populated position in a variable-width vector");
+    }
     currentIndex = index;
   }
 
